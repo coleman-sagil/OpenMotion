@@ -169,7 +169,8 @@ fn run_info() -> rusb::Result<()> {
             Err(e) => println!("  iface {iface}: FAILED to claim: {e}"),
         }
     }
-    for iface in &claimed {
+    // VS before VC: uvcvideo probes on the VC attach and must find VS free
+    for iface in claimed.iter().rev() {
         let _ = handle.release_interface(*iface);
         // hand the device back to the kernel so normal operation resumes
         let _ = handle.attach_kernel_driver(*iface);
@@ -382,7 +383,7 @@ negotiated dwMaxVideoFrameSize={max_frame} dwMaxPayloadTransferSize={max_payload
     let _ = std::fs::write("bulk_sample.raw", &raw_sample);
 
     // release back to kernel
-    for iface in [VC_IFACE, VS_IFACE] {
+    for iface in [VS_IFACE, VC_IFACE] {
         let _ = handle.release_interface(iface);
         let _ = handle.attach_kernel_driver(iface);
     }
@@ -496,7 +497,7 @@ fn run_calib() -> rusb::Result<()> {
         f32_at(28 + 17 * 4), // right focalLength (+17 floats)
     );
 
-    for iface in [VC_IFACE, VS_IFACE] {
+    for iface in [VS_IFACE, VC_IFACE] {
         let _ = handle.release_interface(iface);
         let _ = handle.attach_kernel_driver(iface);
     }
@@ -641,7 +642,8 @@ negotiated frame size {max_frame}B, payload size {max_payload}B)"
     // the drain thread's handle clone is gone after join, so unwrap succeeds
     // and we can hand the interfaces back to the kernel explicitly.
     if let Ok(handle) = Arc::try_unwrap(handle) {
-        for iface in [VC_IFACE, VS_IFACE] {
+        // VS before VC: uvcvideo probes on the VC attach and must find VS free
+        for iface in [VS_IFACE, VC_IFACE] {
             let _ = handle.release_interface(iface);
             let _ = handle.attach_kernel_driver(iface);
         }
@@ -1377,19 +1379,17 @@ fn bring_up_with_reset(seq: &[Transfer]) -> rusb::Result<(DeviceHandle<Context>,
 fn replay_seq<T: UsbContext>(handle: &DeviceHandle<T>, seq: &[Transfer]) -> usize {
     let timeout = Duration::from_millis(500);
     let mut replayed = 0usize;
-    for t in seq {
-        if handle
-            .write_control(
+    for (i, t) in seq.iter().enumerate() {
+        match handle.write_control(t.request_type, t.request, t.value, t.index, &t.data, timeout) {
+            Ok(_) => replayed += 1,
+            Err(e) => eprintln!(
+                "  [diag] transfer #{i} rejected: bmRequestType={:#04x} bRequest={:#04x} wValue={:#06x} wIndex={:#06x} len={}: {e}",
                 t.request_type,
                 t.request,
                 t.value,
                 t.index,
-                &t.data,
-                timeout,
-            )
-            .is_ok()
-        {
-            replayed += 1;
+                t.data.len()
+            ),
         }
     }
     replayed
