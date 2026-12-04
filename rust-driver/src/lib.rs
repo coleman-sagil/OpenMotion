@@ -1197,8 +1197,8 @@ fn hex_bytes(b: &[u8]) -> String {
 /// needs clearing is the state left behind by everything that came after.
 fn arm_streaming_endpoint<T: UsbContext>(handle: &DeviceHandle<T>) {
     match handle.set_alternate_setting(VS_IFACE, 0) {
-        Ok(()) => println!("  [diag] re-armed VS endpoint: SET_INTERFACE({VS_IFACE}, 0) ok"),
-        Err(e) => println!("  [diag] SET_INTERFACE({VS_IFACE}, 0) failed: {e}"),
+        Ok(()) => eprintln!("  [diag] re-armed VS endpoint: SET_INTERFACE({VS_IFACE}, 0) ok"),
+        Err(e) => eprintln!("  [diag] SET_INTERFACE({VS_IFACE}, 0) failed: {e}"),
     }
 }
 
