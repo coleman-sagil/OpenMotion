@@ -743,11 +743,28 @@ fn drain_usb<T: UsbContext>(handle: &DeviceHandle<T>, mb: &Mailbox, c: &Counters
     let mut cur: Vec<u8> = Vec::with_capacity(FRAME_BYTES + 16384);
     let mut cur_fid: Option<u8> = None; // frame-ID bit of the in-progress frame
     let mut consec_errors: u32 = 0;
+    // heartbeat: the writer's diag line needs 128 forwarded frames, so a dead
+    // stream would otherwise be completely silent.
+    let (mut frames, mut bytes, mut frames_at_beat) = (0u64, 0u64, 0u64);
+    let mut beat = Instant::now();
 
     while !mb.stopped() {
+        if beat.elapsed() >= Duration::from_secs(2) {
+            if frames == frames_at_beat {
+                eprintln!(
+                    "stream: no complete frame in 2s (total: {bytes} bytes, {} timeouts, {} errors, {} short)",
+                    c.timeouts.load(Ordering::Relaxed),
+                    c.errors.load(Ordering::Relaxed),
+                    c.short.load(Ordering::Relaxed),
+                );
+            }
+            frames_at_beat = frames;
+            beat = Instant::now();
+        }
         let n = match handle.read_bulk(BULK_IN_EP, &mut buf, read_timeout) {
             Ok(n) => {
                 consec_errors = 0;
+                bytes += n as u64;
                 n
             }
             Err(rusb::Error::Timeout) => {
@@ -786,6 +803,7 @@ fn drain_usb<T: UsbContext>(handle: &DeviceHandle<T>, mb: &Mailbox, c: &Counters
                 c.forced.fetch_add(1, Ordering::Relaxed);
                 if cur.len() >= FRAME_BYTES {
                     mb.put(cur[..FRAME_BYTES].to_vec(), c);
+                    frames += 1;
                 } else {
                     c.short.fetch_add(1, Ordering::Relaxed); // lost payload(s)
                 }
@@ -803,6 +821,7 @@ fn drain_usb<T: UsbContext>(handle: &DeviceHandle<T>, mb: &Mailbox, c: &Counters
         if eof {
             if cur.len() >= FRAME_BYTES {
                 mb.put(cur[..FRAME_BYTES].to_vec(), c);
+                frames += 1;
             } else if !cur.is_empty() {
                 c.short.fetch_add(1, Ordering::Relaxed);
             }
