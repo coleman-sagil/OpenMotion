@@ -14,6 +14,7 @@ Run:
 import json
 import os
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -192,6 +193,103 @@ class CvCapture(threading.Thread):
         self.running = False
 
 
+class LeapReader(threading.Thread):
+    """Spawns the Rust openleap driver and reads LFRM-protocol stereo IR frames.
+
+    The Leap's UVC endpoint won't stream without the proprietary bring-up
+    sequence that the Rust driver performs (358 vendor control transfers +
+    USB reset). This class bridges that driver into the viewer's reader
+    interface (same .get()/.stop()/.stats() as V4L2Reader/CvCapture).
+    """
+
+    MAGIC = b"LFRM"
+    FRAME_BYTES = 1280 * 240  # interleaved L/R stereo
+
+    def __init__(self, driver_dir=None):
+        super().__init__(daemon=True)
+        if driver_dir is None:
+            driver_dir = os.path.join(HERE, "..", "rust-driver")
+        self._driver_dir = os.path.abspath(driver_dir)
+        self._binary = os.path.join(self._driver_dir, "target", "debug", "openleap")
+        self._seq = os.path.join(self._driver_dir, "bringup_seq.txt")
+        self.lock = threading.Lock()
+        self.latest = None
+        self.running = True
+        self.total = 0
+        self._proc = None
+
+    def run(self):
+        if not os.path.isfile(self._binary):
+            print(f"LeapReader: binary not found at {self._binary}", file=sys.stderr)
+            return
+        cmd = ["pkexec", self._binary, "stream", self._seq]
+        try:
+            self._proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stdin=subprocess.PIPE,
+                stderr=None,  # let driver diag go to terminal
+            )
+        except Exception as e:
+            print(f"LeapReader: failed to start driver: {e}", file=sys.stderr)
+            return
+
+        counter = 0
+        pipe = self._proc.stdout
+        try:
+            while self.running and self._proc.poll() is None:
+                hdr = pipe.read(8)  # 4-byte magic + 4-byte LE counter
+                if len(hdr) < 8:
+                    break
+                if hdr[:4] != self.MAGIC:
+                    continue
+                raw = pipe.read(self.FRAME_BYTES)
+                if len(raw) < self.FRAME_BYTES:
+                    break
+                frame = np.frombuffer(raw, dtype=np.uint8).reshape(240, 1280)
+                # de-interleave: left eye = even columns
+                left = frame[:, 0::2]  # 640x240 grayscale
+                counter += 1
+                with self.lock:
+                    self.latest = (counter, left.copy())
+                    self.total += 1
+        except Exception as e:
+            print(f"LeapReader: {e}", file=sys.stderr)
+        finally:
+            self._cleanup()
+
+    def _cleanup(self):
+        if self._proc and self._proc.poll() is None:
+            try:
+                self._proc.stdin.close()
+            except Exception:
+                pass
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+
+    def stats(self):
+        with self.lock:
+            return self.total
+
+    def get(self):
+        with self.lock:
+            return self.latest
+
+    def stop(self):
+        self.running = False
+        self._cleanup()
+
+    def send_command(self, cmd):
+        """Send a command to the driver's stdin (e.g. 'exp 500', 'leds 5')."""
+        if self._proc and self._proc.poll() is None:
+            try:
+                self._proc.stdin.write((cmd + "\n").encode())
+                self._proc.stdin.flush()
+            except Exception:
+                pass
+
+
 class WebcamInference(threading.Thread):
     """Runs WebcamPoseSolver on grayscale frames, produces annotated RGB."""
 
@@ -256,6 +354,8 @@ class WebcamInference(threading.Thread):
 
 def _make_reader(device):
     """Create the right capture thread for a device."""
+    if device.device_type == LEAP_MOTION:
+        return LeapReader()
     if sys.platform == "linux" and device.device_path.startswith("/dev/video"):
         return V4L2Reader(device.device_path)
     idx = 0
