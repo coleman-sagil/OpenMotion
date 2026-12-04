@@ -349,6 +349,45 @@ exposure-controlled streaming over pure libusb, no leapd. Next is wrapping
 this as a `next_frame() -> (left,right)` library and pointing it at Mercury
 (Phase 2).
 
+## CORRECTION (2026-12-04): there was no regression — the June baseline is a different unit and host
+
+Read this before the 2026-09-12 section below; it changes that section's premise.
+
+- **The 2026-06-12 success was upstream's, not ours.** Commit `8cce3dc` and the
+  Phase-0 trail are authored by `julian <julian@jc84.com>` (UTC+8). The June
+  V4L2 metadata (`results/v4l2-metadata.txt`) shows bus `usb-0000:00:14.0-3`,
+  an Intel xHCI; on Zephy `00:14.0` is the AMD FCH SMBus and the Leap sits on
+  the AMD Renoir xHCI `04:00.4`. The capture's other device (dev3, "Integrated
+  Camera", Chicony) is that laptop's webcam.
+- **Different unit.** June's card was "Leap Dev Kit" (FW 1.7.0). This unit's
+  iProduct is "Leap Motion Controller". `bringup_seq.txt` is a recording of the
+  vendor daemon driving *that* unit.
+- **So this code has never streamed this unit on this host.** Every "ruled out"
+  item below is still valid evidence about Zephy + this unit, but none of it was
+  a regression from a working state here.
+
+Live tests on Zephy, kernel 7.3.6-3-cachyos, unit on bus 5 (all 0 bytes):
+
+| Test | Result |
+|---|---|
+| E1: fresh enumeration, plain uvcvideo, 640×240 and 640×480 | 0 bytes, 8 s timeout |
+| E2: `openleap stream` (all 357 control transfers accepted; "357/358" is the skipped `RESET_SPLIT` marker, not a rejection) | 0 bytes, 4 bulk timeouts / 2 s, 0 errors |
+| E3: `openleap` bring-up, then kernel uvcvideo bound without a reset | 0 bytes, 8 s timeout |
+
+Also observed: uvcvideo waits the full 5 s on `GET_DEF(PROBE)` for this unit's
+streaming interface before applying its non-compliance workaround — the
+streaming interface hangs rather than answering or stalling.
+
+Fixed this session: every cleanup loop reattached VC (iface 0) before releasing
+VS (iface 1), so uvcvideo probed VC with VS still claimed and logged "No
+streaming interface found for terminal" (entry 11 below misread this as
+expected). Cleanup now reattaches VS first.
+
+Open discriminators (each needs Matthew):
+1. Same driver, same unit, on WhiteOut (different host/controller).
+2. Whether this unit streams at all with its supported software — conflicts
+   with the standing no-vendor-software directive, so it is his call.
+
 ## REGRESSION (2026-09-12): the exact 2026-06-12 driver no longer streams
 
 Returned to this after ~2 months away. `openleap bringup` now reports
